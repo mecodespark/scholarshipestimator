@@ -1,42 +1,39 @@
 import streamlit as st
 
 # -----------------------
-# CONFIG / CONSTANTS
+# CONSTANTS / CONFIG
 # -----------------------
 
-MAX_SCHOLARSHIP_EURO = 5000  # base pool
-SCHOLARSHIP_CAP_PERCENT = 100  # safety cap
+MAX_SCHOLARSHIP_EURO = 5000       # ceiling pool
+MAX_BUCKET_TOTAL = 45 + 15 + 20 + 15  # 95 max possible score across all buckets
 
-# Weight of each dimension in final score (out of 100 total)
-WEIGHT_ACADEMIC = 45
-WEIGHT_ENGLISH = 15
-WEIGHT_WORKEX = 25
-WEIGHT_TOPCOLLEGE = 15
-
+st.set_page_config(
+    page_title="TUS Global Scholarship Estimator (Beta)",
+    page_icon="🎓",
+    layout="centered"
+)
 
 # -----------------------
-# CORE LOGIC
+# SCORE HELPERS
 # -----------------------
 
 def convert_to_ielts(exam_type, score):
     """
-    Convert test score from IELTS / TOEFL / PTE / DUOLINGO to IELTS band (float).
-    Raises ValueError if exam_type unsupported or score invalid.
+    Convert various English tests to IELTS-equivalent band.
+    Raises ValueError if exam_type not supported.
     """
-
     exam_type = exam_type.strip().upper()
 
-    # Basic sanity
-    if score is None:
+    if score is None or score == "":
         raise ValueError("Score cannot be empty.")
 
-    # Already IELTS
+    # If already IELTS
     if exam_type == "IELTS":
         return float(score)
 
-    # TOEFL iBT → IELTS approx mapping
+    # TOEFL iBT -> IELTS approx
     if exam_type == "TOEFL":
-        s = int(score)
+        s = int(float(score))
         if s >= 102:
             return 7.5
         elif s >= 94:
@@ -50,9 +47,9 @@ def convert_to_ielts(exam_type, score):
         else:
             return 5.0
 
-    # PTE Academic → IELTS approx mapping
+    # PTE Academic -> IELTS approx
     if exam_type == "PTE":
-        s = int(score)
+        s = int(float(score))
         if s >= 76:
             return 8.0
         elif s >= 68:
@@ -64,9 +61,9 @@ def convert_to_ielts(exam_type, score):
         else:
             return 5.5
 
-    # Duolingo English Test → IELTS approx mapping
+    # Duolingo English Test -> IELTS approx
     if exam_type == "DUOLINGO":
-        s = int(score)
+        s = int(float(score))
         if s >= 135:
             return 7.5
         elif s >= 125:
@@ -81,14 +78,23 @@ def convert_to_ielts(exam_type, score):
     raise ValueError("Unsupported exam type. Use IELTS, TOEFL, PTE, or DUOLINGO.")
 
 
-def academic_raw_percent(percentage):
+def academic_bucket(percent_score):
     """
-    Returns the raw scholarship % bucket for academics alone,
-    before applying the global weight.
+    Academic Excellence bucket (updated bands):
+    60-65%  -> 5
+    65-70%  -> 10
+    70-75%  -> 15
+    75-80%  -> 20
+    80-85%  -> 25
+    85-90%  -> 35
+    90%+    -> 45
+    else    -> 0
     """
-    p = float(percentage)
-    if p >= 85:
-        return 40
+    p = float(percent_score)
+    if p >= 90:
+        return 45
+    elif p >= 85:
+        return 35
     elif p >= 80:
         return 25
     elif p >= 75:
@@ -103,17 +109,15 @@ def academic_raw_percent(percentage):
         return 0
 
 
-def english_raw_percent(ielts_band):
+def english_bucket(ielts_band):
     """
-    Returns raw % bucket for English score alone,
-    before applying the global weight.
+    English Test bucket:
+    8.0 - 9.0   -> 15
+    7.5 - 7.9   -> 10
+    7.0 - 7.4   -> 5
+    <7.0        -> 0
     """
     b = float(ielts_band)
-    # Updated from screenshot:
-    # 8 - 9  -> 15%
-    # 7.5-8  -> 10%
-    # 7 -7.5 -> 5%
-    # <7     -> 0%
     if b >= 8.0:
         return 15
     elif b >= 7.5:
@@ -124,14 +128,13 @@ def english_raw_percent(ielts_band):
         return 0
 
 
-def workex_raw_percent(years_fulltime):
+def workex_bucket(years_fulltime):
     """
-    Returns raw % bucket for work ex alone,
-    before applying weight.
-    Uses new rule:
-        0-3  ->10%
-        3-5  ->15%
-        5+   ->20%
+    Work Experience bucket (full-time only):
+    0-3 yrs     -> 10
+    3-5 yrs     -> 15
+    5+ yrs      -> 20
+    0 yrs       -> 0
     """
     y = float(years_fulltime)
     if y >= 5:
@@ -144,25 +147,27 @@ def workex_raw_percent(years_fulltime):
         return 0
 
 
-def topcollege_raw_percent(is_top_college):
+def topcollege_bucket(is_top_college):
     """
-    Flat % if from IIT / IIM / IISc / NIT etc.
-    Now 15% flat.
+    Top Tier College bucket:
+    IIT / IIM / IISc / NIT (or equivalent global tier) -> 15
+    else -> 0
     """
     return 15 if is_top_college else 0
 
 
-def weighted_component(raw_percent, weight):
+def confidence_label_from_score(score_percent):
     """
-    We take a bucket score like "Academic: 40%" and map it into
-    its contribution to the final 100-point composite using its weight.
-
-    Example:
-        - Academic weight = 45
-        - Candidate academic_raw_percent = 40 (out of that category's max)
-        We normalise: raw_percent / 100 * weight
+    Convert final score % (0-100) to a human confidence string.
     """
-    return (raw_percent / 100.0) * weight
+    if score_percent >= 70:
+        return "High (≈95% chance)"
+    elif score_percent >= 50:
+        return "Medium (≈70-80% chance)"
+    elif score_percent >= 35:
+        return "Low / Borderline (≈40-50% chance)"
+    else:
+        return "Unlikely (<30% chance)"
 
 
 def calculate_scholarship(
@@ -173,117 +178,82 @@ def calculate_scholarship(
     is_top_college
 ):
     """
-    Full pipeline:
-    1. Convert language score to IELTS equivalent.
-    2. Get raw % buckets for each area.
-    3. Weight them by the category weights.
-    4. Sum to get final composite score (0-100).
-    5. Convert score -> € amount from MAX_SCHOLARSHIP_EURO.
-    6. Add a 'confidence' label to show how strong they look.
+    1. Convert English score -> IELTS band.
+    2. Get bucket scores for each category.
+    3. Sum them (max 95).
+    4. Scale to 0-100.
+    5. Map to € based on 5000 cap.
+    6. Add confidence band.
     """
 
-    # step 1: english -> IELTS band with validation
+    # 1. English normalisation
     ielts_equiv = convert_to_ielts(exam_type, exam_score)
 
-    # step 2: buckets
-    academic_bucket = academic_raw_percent(final_percentage)
-    english_bucket = english_raw_percent(ielts_equiv)
-    workex_bucket = workex_raw_percent(years_experience)
-    topcollege_bucket = topcollege_raw_percent(is_top_college)
+    # 2. Buckets
+    acad_score = academic_bucket(final_percentage)           # max 45
+    eng_score = english_bucket(ielts_equiv)                  # max 15
+    work_score = workex_bucket(years_experience)             # max 20
+    tier_score = topcollege_bucket(is_top_college)           # max 15
 
-    # step 3: apply weights
-    academic_weighted = weighted_component(academic_bucket, WEIGHT_ACADEMIC)
-    english_weighted = weighted_component(english_bucket, WEIGHT_ENGLISH)
-    workex_weighted = weighted_component(workex_bucket, WEIGHT_WORKEX)
-    topcollege_weighted = weighted_component(topcollege_bucket, WEIGHT_TOPCOLLEGE)
+    total_bucket = acad_score + eng_score + work_score + tier_score  # max 95
 
-    # step 4: total score (out of 100)
-    total_score = (
-        academic_weighted
-        + english_weighted
-        + workex_weighted
-        + topcollege_weighted
-    )
+    # 3. Scale to 0-100
+    final_score_percent = (total_bucket / MAX_BUCKET_TOTAL) * 100
 
-    # safety cap
-    if total_score > SCHOLARSHIP_CAP_PERCENT:
-        total_score = SCHOLARSHIP_CAP_PERCENT
+    # 4. Money calc
+    est_amount = (final_score_percent / 100) * MAX_SCHOLARSHIP_EURO
 
-    # step 5: map score to €
-    # If score = 60, amount = 0.60 * 5000 = 3000
-    est_amount = (total_score / 100.0) * MAX_SCHOLARSHIP_EURO
+    # 5. Confidence
+    conf_label = confidence_label_from_score(final_score_percent)
 
-    # step 6: confidence heuristic
-    # you can tune this rule to be more sophisticated later
-    if total_score >= 60:
-        confidence_label = "High (≈95% chance)"
-    elif total_score >= 40:
-        confidence_label = "Medium (≈70-80% chance)"
-    elif total_score >= 25:
-        confidence_label = "Low/Borderline (≈40-50% chance)"
-    else:
-        confidence_label = "Unlikely (<30% chance)"
-
-    # Build structured response
+    # Build output
     return {
-        "total_score_out_of_100": round(total_score, 2),
+        "final_score_percent": round(final_score_percent, 2),
         "estimated_scholarship_eur": round(est_amount, 2),
-        "confidence": confidence_label,
-        "ielts_equivalent_used": ielts_equiv,
-        "breakdown_raw": {
-            "academic_bucket_%": academic_bucket,
-            "english_bucket_%": english_bucket,
-            "workex_bucket_%": workex_bucket,
-            "topcollege_bucket_%": topcollege_bucket
-        },
-        "breakdown_weighted": {
-            "academic_weighted": round(academic_weighted, 2),
-            "english_weighted": round(english_weighted, 2),
-            "workex_weighted": round(workex_weighted, 2),
-            "topcollege_weighted": round(topcollege_weighted, 2)
+        "confidence": conf_label,
+        "ielts_equivalent_used": round(ielts_equiv, 1),
+        "breakdown": {
+            "academic_bucket": acad_score,
+            "english_bucket": eng_score,
+            "workex_bucket": work_score,
+            "topcollege_bucket": tier_score,
+            "total_bucket_raw_out_of_95": total_bucket
         }
     }
 
 
 # -----------------------
-# STREAMLIT FRONTEND
+# UI LAYOUT
 # -----------------------
 
-st.set_page_config(
-    page_title="TUS Global Scholarship Estimator (Beta)",
-    page_icon="🎓",
-    layout="centered"
-)
-
 st.title("🎓 TUS Global Scholarship Estimator (Beta)")
-st.caption("This is a draft prototype. Results are indicative, not an official offer.")
+st.caption("Indicative only. This is not a formal scholarship offer.")
 
 st.markdown(
     """
-    **Why this matters:**  
-    TUS is building Ireland’s first transparent, multi-factor scholarship model.
-    We assess academic strength, English readiness, work experience, and college background
-    — not just grades — and give you an instant estimate *before you even apply*.
+    TUS is building Ireland’s first transparent scholarship calculator.
+    Enter your details to see your **estimated scholarship** and **confidence level**
+    even before applying.
     """
 )
 
 st.divider()
 
-st.header("Step 1: Tell us about yourself")
+st.header("1. Your Profile")
 
 col1, col2 = st.columns(2)
 
 with col1:
     final_percentage = st.number_input(
-        "Your undergraduate final % (or GPA converted to %)",
+        "Your undergraduate final % (or converted GPA)",
         min_value=0.0,
         max_value=100.0,
-        value=75.0,
+        value=78.0,
         step=0.1
     )
 
     years_experience = st.number_input(
-        "Full-time work experience in years (internships = 0)",
+        "Full-time work experience in years (exclude internships)",
         min_value=0.0,
         max_value=40.0,
         value=2.0,
@@ -297,21 +267,21 @@ with col2:
     )
 
     exam_score = st.text_input(
-        "Your score / band",
-        value="7.0",
-        help="Example: IELTS 7.5, TOEFL 95, PTE 68, Duolingo 125"
+        "Your test score / IELTS band",
+        value="7.5",
+        help="Examples: IELTS 7.5, TOEFL 95, PTE 68, Duolingo 125"
     )
 
 is_top_college = st.checkbox(
-    "I studied at a recognised top-tier institution (IIT / IIM / IISc / NIT or equivalent global top school)"
+    "My degree is from a recognised top-tier school (IIT / IIM / IISc / NIT or equivalent global tier)"
 )
 
 st.divider()
-st.header("Step 2: Get your estimate")
+st.header("2. See Your Estimate")
 
 if st.button("Calculate my potential scholarship"):
     try:
-        # convert score field to float for safety
+        # Parse numeric score safely
         exam_score_val = float(exam_score)
 
         result = calculate_scholarship(
@@ -322,62 +292,48 @@ if st.button("Calculate my potential scholarship"):
             is_top_college=is_top_college
         )
 
-        st.success("Calculation complete ✅")
+        st.success("Done ✅ Here's your draft estimate:")
 
-        st.subheader("Your estimated outcome")
         st.metric(
-            label="Estimated scholarship amount (EUR)",
+            label="Estimated Scholarship Amount (EUR)",
             value=f"€{result['estimated_scholarship_eur']:,.2f}"
         )
 
-        st.write(
-            f"Estimated award confidence: **{result['confidence']}**"
-        )
+        st.write(f"Confidence: **{result['confidence']}**")
+        st.write(f"Overall score: **{result['final_score_percent']} / 100**")
+        st.caption(f"(English considered at IELTS-equivalent {result['ielts_equivalent_used']})")
 
-        st.write(
-            f"Composite score: **{result['total_score_out_of_100']} / 100**"
-        )
-
-        st.caption(
-            f"(We based English readiness on IELTS-equivalent band ~{result['ielts_equivalent_used']})"
-        )
-
-        with st.expander("See detailed breakdown"):
-            st.write("Raw category performance (before weighting):")
-            st.json(result["breakdown_raw"])
-
-            st.write("Weighted contribution to final score:")
-            st.json(result["breakdown_weighted"])
+        with st.expander("Show detailed breakdown"):
+            st.json(result["breakdown"])
 
         st.info(
-            "Reminder: This is an indicative calculator, not a legally binding offer. "
-            "Final scholarship is subject to admissions review."
+            "This estimate is generated automatically based on the information you provided. "
+            "Final scholarship decisions are subject to full admissions and document verification."
         )
 
     except ValueError as e:
         st.error(
-            f"Input error: {str(e)}. "
-            "Check your English test type/score or other fields."
+            f"Input error: {str(e)}. Please check your test type or score."
         )
     except Exception as e:
         st.error(
-            "Something went wrong while calculating. Please review your entries."
+            "Something went wrong. Please review your entries."
         )
         st.exception(e)
-
 
 st.divider()
 st.markdown(
     """
-    **How we score you (internally):**
+    **How we score you:**
 
-    - Undergrad Marks / GPA → 45% weight  
-    - English Test (IELTS-equivalent) → 15% weight  
-    - Work Experience (full-time, not internship) → 25% weight  
-    - Top-Tier College Background → 15% weight  
+    • Academic performance (up to 45 points)  
+    • English language ability (up to 15 points)  
+    • Full-time work experience (up to 20 points)  
+    • Top-tier university background (up to 15 points)
 
-    Max headline scholarship shown here is €5,000.
+    Your total (max 95) is scaled to 100.
+    That % is then mapped to a maximum scholarship value of €5,000.
     """
 )
 
-st.caption("© TUS Global Office · Draft internal tool · Do not circulate externally without approval.")
+st.caption("© TUS Global Office · Internal prototype · Do not distribute without approval.")
