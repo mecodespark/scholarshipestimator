@@ -161,13 +161,13 @@ def confidence_label_from_score(score_percent):
     Convert final score % (0-100) to a human confidence string.
     """
     if score_percent >= 70:
-        return "High (≈95% chance)"
+        return "≈95% chance"
     elif score_percent >= 50:
-        return "Medium (≈70-80% chance)"
+        return "≈70-80% chance"
     elif score_percent >= 35:
-        return "Low / Borderline (≈40-50% chance)"
+        return "≈40-50% chance"
     else:
-        return "Unlikely (<30% chance)"
+        return "<30% chance"
 
 
 def calculate_scholarship(
